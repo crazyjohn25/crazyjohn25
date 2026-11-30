@@ -5,12 +5,16 @@
     "dev": "next dev --hostname 127.0.0.1 --port 8766",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 8766",
-    "test:web": "node --test lib/engine/parity.test.mjs lib/engine/sim-wallet.test.mjs lib/engine/tv-webhook.test.mjs"
+    "build:githack": "node scripts/build-githack.mjs",
+    "test:web": "node --test lib/engine/parity.test.mjs lib/engine/sim-wallet.test.mjs lib/engine/tv-webhook.test.mjs lib/engine/browser-desk.test.mjs"
   },
   "dependencies": {
     "lightweight-charts": "^4.2.3",
     "next": "^15.5.6",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }
