@@ -209,7 +209,12 @@ function shanghaiDay(ts) {
   return SH_DATE.format(new Date(ts * 1000));
 }
 
-export default function DeskClient({ initialBoard = null, initialView = null }) {
+export default function DeskClient({
+  initialBoard = null,
+  initialView = null,
+  apiAdapter = null,
+  staticMode = false,
+}) {
   const [assetId, setAssetId] = useState(initialView?.id || "btc");
   const [horizon, setHorizon] = useState(initialView?.horizon || "1d");
   const [boardData, setBoardData] = useState(initialBoard);
@@ -236,6 +241,11 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
 
   const fetchBoardSilent = useCallback(async () => {
     try {
+      if (apiAdapter) {
+        const data = await apiAdapter.getBoard();
+        if (data) setBoardData(data);
+        return;
+      }
       const res = await fetch("/api/board", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
@@ -243,7 +253,7 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
     } catch {
       // keep existing board
     }
-  }, []);
+  }, [apiAdapter]);
 
   const loadAsset = useCallback(async (targetId, targetHorizon, { force = false } = {}) => {
     const key = `${targetId}:${targetHorizon}`;
@@ -262,12 +272,17 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
     }
 
     try {
-      const res = await fetch(
-        `/api/asset?id=${encodeURIComponent(targetId)}&horizon=${encodeURIComponent(targetHorizon)}`,
-        { cache: "no-store" },
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "读取标的数据失败");
+      let data;
+      if (apiAdapter) {
+        data = await apiAdapter.getAsset(targetId, targetHorizon);
+      } else {
+        const res = await fetch(
+          `/api/asset?id=${encodeURIComponent(targetId)}&horizon=${encodeURIComponent(targetHorizon)}`,
+          { cache: "no-store" },
+        );
+        data = await res.json();
+        if (!res.ok) throw new Error(data.error || "读取标的数据失败");
+      }
       cacheRef.current.set(key, { at: Date.now(), data });
       if (seq === reqSeqRef.current) {
         setView(data);
@@ -284,24 +299,42 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
         setLoadingHorizon(null);
       }
     }
-  }, []);
+  }, [apiAdapter]);
 
   const prefetchAsset = useCallback((targetId, targetHorizon) => {
     const key = `${targetId}:${targetHorizon}`;
     const hit = cacheRef.current.get(key);
     if (hit && Date.now() - hit.at < 30_000) return;
+    if (apiAdapter) {
+      apiAdapter
+        .getAsset(targetId, targetHorizon)
+        .then((data) => {
+          if (data) cacheRef.current.set(key, { at: Date.now(), data });
+        })
+        .catch(() => {});
+      return;
+    }
     fetch(`/api/asset?id=${encodeURIComponent(targetId)}&horizon=${encodeURIComponent(targetHorizon)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) cacheRef.current.set(key, { at: Date.now(), data });
       })
       .catch(() => {});
-  }, []);
+  }, [apiAdapter]);
 
   useEffect(() => {
     if (!initialBoard) fetchBoardSilent();
     if (!initialView) loadAsset("btc", "1d");
   }, [initialBoard, initialView, fetchBoardSilent, loadAsset]);
+
+  useEffect(() => {
+    if (!staticMode || !apiAdapter) return undefined;
+    const timer = setTimeout(() => {
+      fetchBoardSilent();
+      loadAsset("btc", "1d", { force: true });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [staticMode, apiAdapter, fetchBoardSilent, loadAsset]);
 
   // Background refresh every 45s
   useEffect(() => {
@@ -509,6 +542,7 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
           onEnqueueWalletSignal={handleEnqueueTvSignal}
           onExternalQuotesChange={setTvExternalQuotes}
           onJumpToChart={handleJumpToChart}
+          staticMode={staticMode}
         />
       </div>
 

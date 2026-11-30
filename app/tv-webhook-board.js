@@ -11,6 +11,7 @@ import {
 const AUTO_EXEC_KEY = "desk-tv-auto-exec-v1";
 const PROCESSED_IDS_KEY = "desk-tv-processed-ids-v1";
 const EXEC_PREFS_KEY = "desk-tv-exec-prefs-v1";
+const LOCAL_EVENTS_KEY = "desk-tv-local-events-v1";
 
 const FILTERS = [
   { key: "all", label: "全部信号" },
@@ -94,11 +95,14 @@ export default function TradingViewBoard({
   onEnqueueWalletSignal,
   onExternalQuotesChange,
   onJumpToChart,
+  staticMode = false,
 }) {
   const [payload, setPayload] = useState(null);
   const [localEvents, setLocalEvents] = useState([]);
   const [filter, setFilter] = useState("all");
   const [showSetup, setShowSetup] = useState(false);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteInput, setPasteInput] = useState("");
   const [templateSignal, setTemplateSignal] = useState("open_long");
   const [autoExec, setAutoExec] = useState(false);
   const [defaultLeverage, setDefaultLeverage] = useState(10);
@@ -142,10 +146,28 @@ export default function TradingViewBoard({
         const list = JSON.parse(rawIds);
         if (Array.isArray(list)) processedRef.current = new Set(list.slice(-200));
       }
+
+      const rawLocalEvents = localStorage.getItem(LOCAL_EVENTS_KEY);
+      if (rawLocalEvents) {
+        const list = JSON.parse(rawLocalEvents);
+        if (Array.isArray(list)) setLocalEvents(list.slice(0, 40));
+      }
     } catch {
       // ignore corrupted storage
     }
     readyRef.current = true;
+  }, []);
+
+  const pushLocalSignal = useCallback((signal) => {
+    setLocalEvents((prev) => {
+      const next = [signal, ...prev.filter((item) => item.id !== signal.id)].slice(0, 40);
+      try {
+        localStorage.setItem(LOCAL_EVENTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -222,6 +244,7 @@ export default function TradingViewBoard({
   }, [allEvents, autoExec, onEnqueueWalletSignal, rememberProcessed]);
 
   const loadSignals = useCallback(async () => {
+    if (staticMode) return;
     try {
       const response = await fetch("/api/tradingview", { cache: "no-store" });
       if (!response.ok) throw new Error(`信号接口 ${response.status}`);
@@ -231,13 +254,14 @@ export default function TradingViewBoard({
     } catch (err) {
       setError(err instanceof Error ? err.message : "TradingView 信号台暂时无法连接");
     }
-  }, []);
+  }, [staticMode]);
 
   useEffect(() => {
+    if (staticMode) return undefined;
     loadSignals();
     const timer = setInterval(loadSignals, 2200);
     return () => clearInterval(timer);
-  }, [loadSignals]);
+  }, [loadSignals, staticMode]);
 
   const handleToggleAutoExec = () => {
     const next = !autoExec;
@@ -245,6 +269,33 @@ export default function TradingViewBoard({
       for (const ev of allEvents) rememberProcessed(ev.id);
     }
     setAutoExec(next);
+  };
+
+  const handleManualPasteSubmit = () => {
+    setError("");
+    const text = pasteInput.trim();
+    if (!text) {
+      setError("请先粘贴 TradingView 警报 JSON 或策略文本");
+      return;
+    }
+    const contentType = text.startsWith("{") ? "application/json" : "text/plain";
+    const parsed = parseTradingViewWebhook(text, contentType, {
+      receivedAt: Date.now(),
+      origin: "local-test",
+    });
+    if (!parsed.ok) {
+      setError(parsed.error || "无法识别该警报内容");
+      return;
+    }
+    const card = parsed.signal.assetId
+      ? (board?.cards || []).find((c) => c.id === parsed.signal.assetId)
+      : null;
+    if ((parsed.signal.price == null || !Number.isFinite(parsed.signal.price)) && card?.price != null) {
+      parsed.signal.price = Number(card.price);
+    }
+    pushLocalSignal(parsed.signal);
+    setPasteInput("");
+    setShowPasteBox(false);
   };
 
   const handleSendDemo = async () => {
@@ -267,6 +318,20 @@ export default function TradingViewBoard({
     delete sampleBody.assetId;
     delete sampleBody.fallbackPrice;
 
+    if (staticMode) {
+      const parsed = parseTradingViewWebhook(sampleBody, "application/json", {
+        receivedAt: Date.now(),
+        origin: "local-test",
+      });
+      if (parsed.ok) {
+        pushLocalSignal(parsed.signal);
+      } else {
+        setError(parsed.error || "演练推送失败");
+      }
+      setBusyDemo(false);
+      return;
+    }
+
     try {
       const res = await fetch("/api/tradingview", {
         method: "POST",
@@ -282,7 +347,7 @@ export default function TradingViewBoard({
           origin: "local-test",
         });
         if (fallback.ok) {
-          setLocalEvents((prev) => [fallback.signal, ...prev].slice(0, 40));
+          pushLocalSignal(fallback.signal);
         } else {
           setError(data?.error || fallback.error || "演练推送失败");
         }
@@ -293,7 +358,7 @@ export default function TradingViewBoard({
         origin: "local-test",
       });
       if (fallback.ok) {
-        setLocalEvents((prev) => [fallback.signal, ...prev].slice(0, 40));
+        pushLocalSignal(fallback.signal);
       }
     } finally {
       setBusyDemo(false);
@@ -310,7 +375,11 @@ export default function TradingViewBoard({
     }
   };
 
-  const webhookUrl = originUrl ? `${originUrl}/api/tradingview` : "/api/tradingview";
+  const webhookUrl = staticMode
+    ? "https://你的服务端域名/api/tradingview"
+    : originUrl
+      ? `${originUrl}/api/tradingview`
+      : "/api/tradingview";
   const isLoopback = originUrl.includes("127.0.0.1") || originUrl.includes("localhost");
   const status = payload?.status;
   const marginNum = Math.max(5, Number(defaultMargin) || 200);
@@ -380,6 +449,13 @@ export default function TradingViewBoard({
           </button>
           <button
             type="button"
+            className={`chip-btn${showPasteBox ? " on" : ""}`}
+            onClick={() => setShowPasteBox((v) => !v)}
+          >
+            {showPasteBox ? "收起手动粘贴" : "粘贴警报实测"}
+          </button>
+          <button
+            type="button"
             className={`chip-btn${showSetup ? " on" : ""}`}
             onClick={() => setShowSetup((v) => !v)}
           >
@@ -389,13 +465,15 @@ export default function TradingViewBoard({
       </div>
 
       <div className="tv-status-bar">
-        <span className={`tv-dot${payload ? " on" : ""}`} />
+        <span className={`tv-dot${staticMode || payload ? " on" : ""}`} />
         <span>
-          {status?.authMode === "secret"
-            ? "Webhook 密钥鉴权已启用（TV_WEBHOOK_SECRET）"
-            : status?.authMode === "locked"
-              ? "线上待绑定 TV_WEBHOOK_SECRET 密钥"
-              : "本机联调就绪（上线公网请设置 TV_WEBHOOK_SECRET）"}
+          {staticMode
+            ? "GitHack 纯网页直连已就绪（支持演练与粘贴警报 JSON 联动模拟盘；云端自动 Webhook 需 Node 服务端地址）"
+            : status?.authMode === "secret"
+              ? "Webhook 密钥鉴权已启用（TV_WEBHOOK_SECRET）"
+              : status?.authMode === "locked"
+                ? "线上待绑定 TV_WEBHOOK_SECRET 密钥"
+                : "本机联调就绪（上线公网请设置 TV_WEBHOOK_SECRET）"}
         </span>
         <span>开仓/反手 {entryCount} · 平仓 {closeCount} · 预警 {alertCount}</span>
         <span className="tv-default-inline">
@@ -429,6 +507,26 @@ export default function TradingViewBoard({
         </span>
       </div>
 
+      {showPasteBox ? (
+        <div className="tv-paste-box">
+          <textarea
+            className="tv-paste-area"
+            rows={3}
+            placeholder='粘贴 TradingView 警报 JSON（例如 {"ticker":"BTCUSDT","signal":"open_long","price":64800,"leverage":20,"margin":300}）或纯文本信号'
+            value={pasteInput}
+            onChange={(e) => setPasteInput(e.target.value)}
+          />
+          <div className="tv-inline-btns">
+            <button type="button" className="chip-btn on" onClick={handleManualPasteSubmit}>
+              立即解析并推送到信号流
+            </button>
+            <button type="button" className="chip-btn" onClick={() => setPasteInput(alertTemplate)}>
+              填入示例 JSON
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {showSetup ? (
         <div className="tv-setup-drawer">
           <div className="tv-setup-card">
@@ -441,7 +539,11 @@ export default function TradingViewBoard({
             <code className="tv-url-code">{webhookUrl}</code>
             <p className="note">
               在 TradingView 创建警报 → 切到「Notifications（通知）」→ 勾选「Webhook URL」粘贴上方地址。注意：TradingView 账号须开启双重验证（2FA），且官方服务器仅向公网 HTTPS 443 或 HTTP 80 端口推送
-              {isLoopback ? "（当前为本机回环地址，部署到线上域名或使用 Cloudflare Tunnel 后即可接收 TradingView 云端实盘推送）" : ""}。
+              {staticMode
+                ? "（当前为 GitHack 静态网页模式，静态 CDN 不接收外部 POST；若需自动接收云端推送请将仓库部署到 Vercel / 云服务器，平时可直接用「粘贴警报实测」验证消息）"
+                : isLoopback
+                  ? "（当前为本机回环地址，部署到线上域名或使用 Cloudflare Tunnel 后即可接收 TradingView 云端实盘推送）"
+                  : ""}。
             </p>
           </div>
 
