@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ProChart from "./pro-chart";
 import SimWallet from "./sim-wallet";
-import WhaleBoard from "./whale-board";
+import TradingViewBoard from "./tv-webhook-board";
 
 const GROUPS = {
   trend: "趋势方向组",
@@ -337,6 +337,70 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
     setLivePrice(price);
   }, []);
 
+  const [tvOrderQueue, setTvOrderQueue] = useState([]);
+  const [tvExecResults, setTvExecResults] = useState({});
+  const [tvExternalQuotes, setTvExternalQuotes] = useState([]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("desk-tv-exec-results-v1");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object") setTvExecResults(parsed);
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+  }, []);
+
+  const handleEnqueueTvSignal = useCallback((signal, options) => {
+    setTvOrderQueue((prev) => [
+      ...prev,
+      {
+        queueId: `${signal.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        signal,
+        options,
+      },
+    ]);
+  }, []);
+
+  const handleConsumeTvOrders = useCallback((outcomes) => {
+    const consumed = new Set(outcomes.map((item) => item.queueId));
+    setTvOrderQueue((prev) => prev.filter((item) => !consumed.has(item.queueId)));
+    setTvExecResults((prev) => {
+      const next = { ...prev };
+      for (const item of outcomes) {
+        next[item.signalId] = {
+          ok: item.ok,
+          executed: item.executed,
+          summary: item.summary,
+          error: item.error,
+          at: Date.now(),
+        };
+      }
+      try {
+        localStorage.setItem("desk-tv-exec-results-v1", JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  }, []);
+
+  const handleJumpToChart = useCallback(
+    (targetAssetId, targetHorizon) => {
+      const nextHorizon = targetHorizon || horizon;
+      setAssetId(targetAssetId);
+      setHorizon(nextHorizon);
+      setLivePrice(null);
+      loadAsset(targetAssetId, nextHorizon);
+      if (typeof document !== "undefined") {
+        document.querySelector(".chart-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [horizon, loadAsset],
+  );
+
   const horizons = view?.horizons || boardData?.horizons || [
     { key: "5m", label: "5分", tv_interval: "5" },
     { key: "15m", label: "15分", tv_interval: "15" },
@@ -438,12 +502,25 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
         </section>
       ) : null}
 
-      <div className="whale-wrap">
-        <WhaleBoard />
+      <div className="tv-wrap">
+        <TradingViewBoard
+          board={boardData}
+          execResults={tvExecResults}
+          onEnqueueWalletSignal={handleEnqueueTvSignal}
+          onExternalQuotesChange={setTvExternalQuotes}
+          onJumpToChart={handleJumpToChart}
+        />
       </div>
 
       <div className="sim-wrap">
-        <SimWallet board={boardData} liveAssetId={assetId} livePrice={shownPrice} />
+        <SimWallet
+          board={boardData}
+          liveAssetId={assetId}
+          livePrice={shownPrice}
+          externalQuotes={tvExternalQuotes}
+          incomingTvOrders={tvOrderQueue}
+          onConsumeTvOrders={handleConsumeTvOrders}
+        />
       </div>
 
       <div className="layout">
@@ -868,7 +945,7 @@ export default function DeskClient({ initialBoard = null, initialView = null }) 
               ) : null}
 
               <p className="source">
-                数据源：加密货币实时 K 线与秒级流来自 Binance (BTCUSDT / HYPEUSDT) 及 Hyperliquid 历史；大额开仓播报来自 Hyperliquid 主网公开成交和吃单地址的成交记录；美股与指数来自 Nasdaq / Yahoo Finance（含 SpaceX 纳斯达克代码 SPCX）；ETF 资金流来自 Bitbo / Farside；宏观日程来自美联储与美国劳工统计局。所有量化评分与价位测算仅供客观决策辅助，不构成收益承诺。
+                数据源：加密货币实时 K 线与秒级流来自 Binance (BTCUSDT / HYPEUSDT) 及 Hyperliquid 历史；会员警报与 Pine 策略信号由 TradingView 官方 Webhook 推送；美股与指数来自 Nasdaq / Yahoo Finance（含 SpaceX 纳斯达克代码 SPCX）；ETF 资金流来自 Bitbo / Farside；宏观日程来自美联储与美国劳工统计局。所有量化评分与价位测算仅供客观决策辅助，不构成收益承诺。
               </p>
             </>
           ) : null}

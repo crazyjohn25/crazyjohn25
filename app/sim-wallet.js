@@ -13,6 +13,7 @@ import {
   settleLiquidations,
   withdraw,
 } from "../lib/engine/sim-wallet.mjs";
+import { executeTvSignalOnWallet } from "../lib/engine/tv-webhook.mjs";
 
 const STORAGE_KEY = "desk-sim-wallet-v1";
 
@@ -37,7 +38,14 @@ function signed(value) {
   return text;
 }
 
-export default function SimWallet({ board, liveAssetId, livePrice }) {
+export default function SimWallet({
+  board,
+  liveAssetId,
+  livePrice,
+  externalQuotes = [],
+  incomingTvOrders = [],
+  onConsumeTvOrders,
+}) {
   const [wallet, setWallet] = useState(() => createWallet());
   const [ready, setReady] = useState(false);
   const [auto, setAuto] = useState(false);
@@ -49,22 +57,30 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
   const [error, setError] = useState("");
   const [notes, setNotes] = useState([]);
   const quotesRef = useRef([]);
+  const walletRef = useRef(wallet);
+  const handledTvQueueRef = useRef(new Set());
 
   useEffect(() => {
+    let initialWallet = createWallet();
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const saved = JSON.parse(raw);
-        if (saved && Array.isArray(saved.positions) && Number.isFinite(saved.cash)) setWallet(saved);
+        if (saved && Array.isArray(saved.positions) && Number.isFinite(saved.cash)) {
+          initialWallet = saved;
+          setWallet(saved);
+        }
       }
       if (localStorage.getItem("desk-sim-auto") === "1") setAuto(true);
     } catch {
       // keep the fresh wallet
     }
+    walletRef.current = initialWallet;
     setReady(true);
   }, []);
 
   useEffect(() => {
+    walletRef.current = wallet;
     if (!ready) return;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(wallet));
   }, [wallet, ready]);
@@ -75,7 +91,7 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
   }, [auto, ready]);
 
   const quotes = useMemo(() => {
-    return (board?.cards || [])
+    const base = (board?.cards || [])
       .filter((card) => card.price != null && card.tradable !== false)
       .map((card) => ({
         id: card.id,
@@ -85,14 +101,63 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
         actionScore: Number(card.action_score) || 0,
         digits: card.digits ?? 2,
       }));
-  }, [board, liveAssetId, livePrice]);
+    const seen = new Set(base.map((item) => item.id));
+    for (const ext of externalQuotes) {
+      if (ext && ext.id && !seen.has(ext.id) && Number.isFinite(Number(ext.price))) {
+        seen.add(ext.id);
+        base.push(ext);
+      }
+    }
+    return base;
+  }, [board, liveAssetId, livePrice, externalQuotes]);
   quotesRef.current = quotes;
+
+  useEffect(() => {
+    if (!ready || !incomingTvOrders.length) return;
+    const pending = incomingTvOrders.filter((item) => !handledTvQueueRef.current.has(item.queueId));
+    if (!pending.length) return;
+    for (const item of pending) {
+      handledTvQueueRef.current.add(item.queueId);
+    }
+
+    let nextWallet = walletRef.current;
+    const outcomes = [];
+    const collectedNotes = [];
+    let lastError = "";
+
+    for (const item of pending) {
+      const res = executeTvSignalOnWallet(nextWallet, item.signal, quotesRef.current, item.options, Date.now());
+      nextWallet = res.wallet;
+      if (res.notes?.length) collectedNotes.unshift(...res.notes);
+      if (!res.ok && res.error) lastError = res.error;
+      outcomes.push({
+        queueId: item.queueId,
+        signalId: item.signal.id,
+        ok: res.ok,
+        executed: res.executed,
+        summary: res.summary || "",
+        error: res.error || "",
+      });
+    }
+
+    walletRef.current = nextWallet;
+    setWallet(nextWallet);
+    if (collectedNotes.length) {
+      setNotes((prev) => [...collectedNotes, ...prev].slice(0, 5));
+    }
+    setError(lastError);
+    onConsumeTvOrders?.(outcomes);
+  }, [ready, incomingTvOrders, onConsumeTvOrders]);
 
   useEffect(() => {
     if (!ready || !quotes.length) return;
     setWallet((current) => {
       const settled = settleLiquidations(current, quotes, Date.now());
-      return settled.notes.length ? settled.wallet : current;
+      if (settled.notes.length) {
+        walletRef.current = settled.wallet;
+        return settled.wallet;
+      }
+      return current;
     });
   }, [quotes, ready]);
 
@@ -110,6 +175,7 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
       const settled = settleLiquidations(current, currentQuotes, Date.now());
       const traded = runAutoTrades(settled.wallet, currentQuotes, Math.random, Date.now());
       taken = [...settled.notes, ...traded.notes];
+      walletRef.current = traded.wallet;
       return traded.wallet;
     });
     setNotes(taken.length ? taken : ["这一轮没有成交。AI 仍会在下一轮按分数和随机数继续试。"]);
@@ -127,6 +193,7 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
       setError(result.error);
       return;
     }
+    walletRef.current = result.wallet;
     setWallet(result.wallet);
     setError("");
     setNotes(result.wallet.fills[0] ? [result.wallet.fills[0].note] : []);
@@ -279,7 +346,7 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
       {error ? <p className="warn">{error}</p> : null}
       {notes.length ? (
         <ul className="sim-notes">
-          {notes.slice(0, 4).map((note) => <li key={note}>{note}</li>)}
+          {notes.slice(0, 4).map((note, idx) => <li key={`${idx}-${note}`}>{note}</li>)}
         </ul>
       ) : null}
 
@@ -299,6 +366,7 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
           <tbody>
             {view.positions.length ? view.positions.map((position) => {
               const digits = quotes.find((item) => item.id === position.assetId)?.digits ?? 2;
+              const markOrEntry = position.mark ?? position.entry;
               return (
                 <tr key={position.id}>
                   <td>
@@ -306,10 +374,11 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
                     <span className={position.side === "long" ? "up" : "down"}>
                       {position.side === "long" ? " 多" : " 空"}
                     </span>
+                    {position.source === "tv" ? <span className="tv-pos-tag">TV</span> : null}
                   </td>
                   <td className="num">{position.leverage}x</td>
                   <td className="num">{px(position.entry, digits)}</td>
-                  <td className="num">{px(position.mark, digits)}</td>
+                  <td className="num">{px(markOrEntry, digits)}</td>
                   <td className="num">{px(position.liq, digits)}</td>
                   <td className={`num ${position.upnl > 0 ? "up" : position.upnl < 0 ? "down" : ""}`}>
                     {signed(position.upnl)}
@@ -318,7 +387,7 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
                     <button
                       type="button"
                       className="chip-btn"
-                      onClick={() => apply(closePosition(wallet, position.id, position.mark, Date.now()))}
+                      onClick={() => apply(closePosition(wallet, position.id, markOrEntry, Date.now()))}
                     >
                       平仓
                     </button>
@@ -327,7 +396,7 @@ export default function SimWallet({ board, liveAssetId, livePrice }) {
               );
             }) : (
               <tr>
-                <td colSpan={7} className="muted">还没有合约仓位。可以自己开，也可以让 AI 按盘面随机开。</td>
+                <td colSpan={7} className="muted">还没有合约仓位。可以手动开、联动上方 TradingView Webhook 信号开，或让 AI 按盘面随机开。</td>
               </tr>
             )}
           </tbody>
