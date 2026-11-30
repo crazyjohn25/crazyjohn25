@@ -389,7 +389,7 @@ export default function TradingViewBoard({
       </div>
 
       <div className="tv-status-bar">
-        <span className={`whale-dot${payload ? " on" : ""}`} />
+        <span className={`tv-dot${payload ? " on" : ""}`} />
         <span>
           {status?.authMode === "secret"
             ? "Webhook 密钥鉴权已启用（TV_WEBHOOK_SECRET）"
@@ -486,7 +486,7 @@ export default function TradingViewBoard({
       ) : null}
 
       <div className="tv-filter-row">
-        <div className="whale-tools">
+        <div className="tv-tools">
           {FILTERS.map((item) => (
             <button
               key={item.key}
@@ -503,11 +503,11 @@ export default function TradingViewBoard({
         </span>
       </div>
 
-      {error ? <p className="whale-error">{error}</p> : null}
+      {error ? <p className="tv-error">{error}</p> : null}
 
-      <div className="whale-list" aria-live="polite">
+      <div className="tv-list" aria-live="polite">
         {filteredRows.length === 0 ? (
-          <p className="whale-empty">
+          <p className="tv-empty">
             还没有收到该分类下的 TradingView 信号。你可以点右上角「演练推送一条信号」立刻验证播报与模拟盘自动开平仓，或展开「接入指南与模板」把 Webhook 填进你的 TradingView 会员警报。
           </p>
         ) : (
@@ -515,16 +515,16 @@ export default function TradingViewBoard({
             const execInfo = execResults?.[event.id] || null;
             const toneClass = badgeClass(event);
             return (
-              <article key={event.id} className={`whale-row tv-row ${toneClass} ${event.action}`}>
-                <div className="whale-time">
+              <article key={event.id} className={`tv-row ${toneClass} ${event.action}`}>
+                <div className="tv-time">
                   <b>{event.clock}</b>
                   <span>上海</span>
                 </div>
 
-                <div className={`whale-dir tv-badge ${toneClass}`}>{event.label}</div>
+                <div className={`tv-badge ${toneClass}`}>{event.label}</div>
 
-                <div className="whale-main">
-                  <div className="whale-title">
+                <div className="tv-main">
+                  <div className="tv-row-title">
                     <b>{event.symbol}</b>
                     {event.name && event.name !== event.symbol ? <span>{event.name}</span> : null}
                     {event.price != null ? <span>@ {fmtPx(event.price, event.digits)}</span> : null}
@@ -532,7 +532,7 @@ export default function TradingViewBoard({
                     <span className="muted">{originTag(event.origin)}</span>
                   </div>
 
-                  <p className="whale-detail">
+                  <p className="tv-detail">
                     {event.strategy ? `策略/警报：${event.strategy}` : "TradingView 实时推送"}
                     {event.comment ? ` · ${event.comment}` : ""}
                     {event.orderId ? ` · 订单 ${event.orderId}` : ""}
